@@ -1,0 +1,58 @@
+# Watchdog: checks every few minutes that the Flex Helper server answers, and writes to Telegram when it stops and when it is back.
+# Setup: Settings -> Secrets and variables -> Actions -> TG_BOT_TOKEN and TG_CHAT_ID. Test: Actions -> Watch -> Run workflow.
+name: Watch
+on:
+  schedule:
+    - cron: '3-59/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      test:
+        description: 'Send a test message to Telegram'
+        type: boolean
+        default: true
+permissions:
+  contents: read
+  actions: write          # only to keep this schedule from being switched off after 60 quiet days
+concurrency:
+  group: watch
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Last known state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: watch-${{ github.run_id }}
+          restore-keys: watch-
+      - name: Check the server
+        id: watch
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TEST: ${{ inputs.test }}
+        run: bash tools/watch.sh
+      - name: Remember the state
+        if: steps.watch.outputs.changed == '1'
+        run: mkdir -p state && date > state/saved
+      - uses: actions/cache/save@v4
+        if: steps.watch.outputs.changed == '1'
+        with:
+          path: state
+          key: watch-${{ github.run_id }}
+      - name: Keep the schedule on
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub switches a schedule off after 60 days without commits. Once a day is enough.
+          if [ "$(date -u +%H)" = "11" ] && [ "$(date -u +%M)" -lt 20 ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/watch.yml/enable" || true
+          fi
+      - name: Tell the owner by e-mail
+        if: steps.watch.outputs.fail == '1'
+        run: |
+          echo "::error::The Flex Helper server does not answer, and Telegram secrets are not set"
+          exit 1
